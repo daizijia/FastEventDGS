@@ -14,8 +14,6 @@ from torch import nn
 import numpy as np
 from utils.graphics_utils import getWorld2View2, getProjectionMatrix, getIntrinsicMatrix, getExtrinsicMatrix
 
-from utils.image_utils import rgb2gray
-
 
 class Camera(nn.Module):
     def __init__(self, colmap_id, R, T, FoVx, FoVy, image, gt_alpha_mask, image_name, uid,
@@ -51,8 +49,6 @@ class Camera(nn.Module):
         self.depth = torch.Tensor(depth).to(self.data_device) if depth is not None else None
         
         # new added part
-        # self.intensity = None #rgb2gray(self.original_image) #bgr? [1,H,W]
-        # self.events = None#[torch.Tensor(event).to(self.data_device) for event in events] if events is not None else None
         self.image_timestamp = image_timestamp
         self.closest_event_index = closest_event_index
         if gt_alpha_mask is not None:

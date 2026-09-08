@@ -10,9 +10,7 @@
 #
 
 import torch
-import torch.nn as nn
 import torch.nn.functional as F
-import numpy as np
 
 def mse(img1, img2):
     return (((img1 - img2)) ** 2).view(img1.shape[0], -1).mean(1, keepdim=True)
@@ -21,11 +19,6 @@ def mse(img1, img2):
 def psnr(img1, img2):
     mse = (((img1 - img2)) ** 2).view(img1.shape[0], -1).mean(1, keepdim=True)
     return 20 * torch.log10(1.0 / torch.sqrt(mse))
-
-def bgr2gray(img):
-
-    weights = torch.tensor([0.1140, 0.5870, 0.2989], device=img.device).view(3, 1, 1)
-    return torch.sum(img * weights, dim=0, keepdim=True)
 
 def rgb2gray(img):
     """
@@ -62,9 +55,6 @@ def inv_bayer_filter(bayer_image):
     image = torch.cat([R_c, G_c1, G_c2, B_c], dim=0)
     
     return image
-
-def gamma_correction(image, gamma=2.2):
-    return image ** gamma
 
 def calculate_spatial_gradients(gray_image_tensor):
     """
@@ -117,7 +107,3 @@ def calculate_spatial_gradients(gray_image_tensor):
     grad_magnitude = grad_magnitude_4d.squeeze(1)
 
     return grad_x, grad_y, grad_magnitude
-
-def white_balance_correction(image, background = [128, 128, 128]):
-
-    pass

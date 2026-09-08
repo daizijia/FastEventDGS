@@ -1,0 +1,54 @@
+# De3GS training config (real world / Gen4 napkin dataset)
+# Usage: python train.py -s <source_path> -m <model_path> --config config/realworld.yml ...
+# Priority: CLI args > this yml > code defaults in arguments/__init__.py
+# Note: only list the parameters you want to override in yml; unlisted ones keep code defaults. Keys must exactly match argument names (typos will raise errors).
+
+# ---- Training scale ----
+iterations: 30000
+
+# ---- Data ----
+source_path: ../dataset/FastEventDGS/Gen4Dynamic/napkin
+# Please still specify model_path via CLI -m (output dir differs per experiment)
+# Real-world (Gen4/DVS) events are grayscale with no color channel: must go through the gray path.
+# is_color=true takes the bayer color-event path, where inv_bayer_filter crashes on odd
+# edge resolutions (473 vs 472 when concatenating)
+is_color: false
+
+# ---- Event loss weights ----
+lambda_event: 0.9
+lambda_event_dssim: 0.2
+lambda_event_textureless: 0.2
+lambda_event_warp: 0.015
+lambda_event_flow: 1
+lambda_event_depth: 0.01
+lambda_event_motion: 0.01
+
+# ---- Contrast threshold (event triggering contrast threshold; 0.2 recommended for real world) ----
+C_neg: 0.2
+C_pos: 0.2
+
+# ---- Loss switches ----
+use_spline: true
+use_contrast: true
+use_motion: true
+use_depth: true
+depth_backend: da3   # "da3" | "vggt"
+
+# ---- Pose-conditioned DA3 depth: cache rendered images from the last N iterations for multi-view inference ----
+# Umeyama alignment requires >=3 non-collinear views; too few will crash, too many slows inference (~+100ms per view)
+# N=0: disable pose-conditioning and fall back to the original per-frame pose-free single-image inference
+depth_history_maxlen: 0
+
+# ---- Sampling interval ----
+warp_batch: 3
+interval_range_spline: [402825, 2148400]   # 26855*15 ~ 26855*80; note: written as a list in yml
+
+# ---- Densification ----
+densify_from_iter: 500
+densify_until_iter: 20000
+densification_interval: 100
+opacity_reset_interval: 3000
+densify_grad_threshold: 0.0007 # 0.0007
+
+# ---- Depth loss activation timing (enabled when iteration > depth_iteration; depth estimator is lazy-loaded at that point) ----
+depth_iteration: 20000

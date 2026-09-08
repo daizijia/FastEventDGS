@@ -5,7 +5,7 @@ Video link: https://www.youtube.com/watch?v=2hhs8y3z2RU
 
 TODO：
 
-- [ ] clean code
+- [x] clean code
 - [ ] split parameter for different dataset
 
 ## Dataset
@@ -59,7 +59,7 @@ Note that we added two additional datasets (fan and strawberry) from Blender Eve
 
 3. Install the CUDA submodules:
    ```bash
-   # Install extended diff-gaussian-rasterization (with flow support)
+   # Install extended diff-gaussian-rasterization (with absgrad densification)
    cd submodules/diff-gaussian-rasterization-extentions
    pip install -e .
    cd ../..
@@ -78,11 +78,13 @@ Note that we added two additional datasets (fan and strawberry) from Blender Eve
 
 ```bash
 # Train on a Blender Event dataset (e.g., gtduck)
-python train.py -s /path/to/dataset/gtduck -m output/gtduck_event --eval --iterations 20000
+python train.py -s /path/to/dataset/gtduck -m output/gtduck_event --eval --iterations 30000 --config config/syn.yml
 
-# Train on a real-world event dataset
-python train.py -s /path/to/real_event/segment0_0-266 -m output/real_scene --eval --iterations 30000
+# Train on a real-world event dataset (e.g., Gen4 napkin)
+python train.py -s /path/to/real_event/napkin -m output/napkin --eval --iterations 30000 --config config/realworld.yml
 ```
+
+Both shipped configs (`config/syn.yml`, `config/realworld.yml`) already set `iterations: 30000` and the recommended loss weights / contrast thresholds for their respective data types, so `--iterations 30000` is redundant when `--config` is used but kept here for clarity.
 
 **Key arguments:**
 
@@ -91,7 +93,8 @@ python train.py -s /path/to/real_event/segment0_0-266 -m output/real_scene --eva
 | `-s / --source_path` | Path to the dataset directory |
 | `-m / --model_path` | Output directory for the trained model |
 | `--eval` | Split training/test cameras for evaluation |
-| `--iterations` | Total number of training iterations |
+| `--config` | Path to a YAML preset (e.g., `config/syn.yml`, `config/realworld.yml`). Priority: CLI args > YAML > code defaults |
+| `--iterations` | Total number of training iterations (default: 30000 in the shipped configs) |
 | `--test_iterations` | Iterations at which to run evaluation |
 | `--save_iterations` | Iterations at which to save checkpoints |
 | `--is_blender` | Flag for Blender synthetic data |
@@ -104,9 +107,9 @@ python train.py -s /path/to/real_event/segment0_0-266 -m output/real_scene --eva
 The event camera contrast thresholds can be tuned:
 
 ```bash
---C_neg 0.1 --C_pos 0.1    # Synthetic data (default)
+--C_neg 0.1 --C_pos 0.1    # Synthetic data (default; also set in config/syn.yml)
 # For real-world data:
---C_neg 0.25 --C_pos 0.25
+--C_neg 0.2 --C_pos 0.2    # also set in config/realworld.yml
 ```
 
 ### Optional Regularization Modules
@@ -116,7 +119,8 @@ The event camera contrast thresholds can be tuned:
 | `--use_spline` | Enable B-spline continuous-time camera trajectory (default: True) |
 | `--use_contrast` | Enable event flow/warp contrast loss |
 | `--use_motion` | Enable event motion consistency loss |
-| `--use_depth` | Enable VGGT depth supervision (Note: If running into OOM errors, you can swap VGGT for a more memory-friendly depth estimator like DA3.)| 
+| `--use_depth` | Enable depth supervision (default: True) |
+| `--depth_backend` | Depth estimator backend: `da3` (default, memory-friendly) or `vggt` |
 
 ## Monitoring
 

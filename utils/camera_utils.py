@@ -11,7 +11,7 @@
 
 from scene.cameras import Camera
 import numpy as np
-from utils.general_utils import PILtoTorch, ArrayToTorch
+from utils.general_utils import PILtoTorch
 from utils.graphics_utils import fov2focal
 import json
 

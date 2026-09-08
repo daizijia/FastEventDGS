@@ -21,41 +21,6 @@ rot_theta = lambda th: torch.Tensor([
     [0, 0, 0, 1]]).float()
 
 
-def rodrigues_mat_to_rot(R):
-    eps = 1e-16
-    trc = np.trace(R)
-    trc2 = (trc - 1.) / 2.
-    # sinacostrc2 = np.sqrt(1 - trc2 * trc2)
-    s = np.array([R[2, 1] - R[1, 2], R[0, 2] - R[2, 0], R[1, 0] - R[0, 1]])
-    if (1 - trc2 * trc2) >= eps:
-        tHeta = np.arccos(trc2)
-        tHetaf = tHeta / (2 * (np.sin(tHeta)))
-    else:
-        tHeta = np.real(np.arccos(trc2))
-        tHetaf = 0.5 / (1 - tHeta / 6)
-    omega = tHetaf * s
-    return omega
-
-
-def rodrigues_rot_to_mat(r):
-    wx, wy, wz = r
-    theta = np.sqrt(wx * wx + wy * wy + wz * wz)
-    a = np.cos(theta)
-    b = (1 - np.cos(theta)) / (theta * theta)
-    c = np.sin(theta) / theta
-    R = np.zeros([3, 3])
-    R[0, 0] = a + b * (wx * wx)
-    R[0, 1] = b * wx * wy - c * wz
-    R[0, 2] = b * wx * wz + c * wy
-    R[1, 0] = b * wx * wy + c * wz
-    R[1, 1] = a + b * (wy * wy)
-    R[1, 2] = b * wy * wz - c * wx
-    R[2, 0] = b * wx * wz - c * wy
-    R[2, 1] = b * wz * wy + c * wx
-    R[2, 2] = a + b * (wz * wz)
-    return R
-
-
 def pose_spherical(theta, phi, radius):
     c2w = trans_t(radius)
     c2w = rot_phi(phi / 180. * np.pi) @ c2w

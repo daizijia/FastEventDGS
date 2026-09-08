@@ -100,7 +100,6 @@ class DeformNetwork(nn.Module):
             self.gaussian_warp = nn.Linear(W, 3)
         self.gaussian_rotation = nn.Linear(W, 4)
         self.gaussian_scaling = nn.Linear(W, 3)
-        # self.gaussian_color = nn.Linear(W, 16 * 3)
 
     def forward(self, x, t):
         t_emb = self.embed_time_fn(t)
@@ -127,6 +126,4 @@ class DeformNetwork(nn.Module):
         scaling = self.gaussian_scaling(h)
         rotation = self.gaussian_rotation(h)
 
-        # color = self.gaussian_color(h)
-        color = None# torch.zeros((rotation.shape[0], 16, 3), device=rotation.device)
-        return d_xyz, rotation, scaling, color
+        return d_xyz, rotation, scaling

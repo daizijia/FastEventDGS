@@ -9,6 +9,7 @@
 # For inquiries contact  george.drettakis@inria.fr
 #
 
+import math
 import torch
 import numpy as np
 from utils.general_utils import inverse_sigmoid, get_expon_lr_func, build_rotation
@@ -183,17 +184,11 @@ class GaussianModel:
 
     # original version
     def reset_opacity(self):
-        opacities_new = inverse_sigmoid(torch.min(self.get_opacity, torch.ones_like(self.get_opacity) * 0.2)) # 0.01 -> 0.05 -> 0.1
+        opacities_new = inverse_sigmoid(torch.min(self.get_opacity, torch.ones_like(self.get_opacity) * 0.01)) # 0.01 -> 0.05 -> 0.1
         optimizable_tensors = self.replace_tensor_to_optimizer(opacities_new, "opacity")
         self._opacity = optimizable_tensors["opacity"]
     
     def reset_opacity_smooth(self):
-        # current_opacity = self.get_opacity
-        # alpha_hat = 1.0 - torch.sqrt(1.0 - current_opacity)
-        # raw_alpha_hat = inverse_sigmoid(alpha_hat)
-        # optimizable_tensors = self.replace_tensor_to_optimizer(raw_alpha_hat, "opacity")
-        # self._opacity = optimizable_tensors["opacity"]
-
         current_opacity = self.get_opacity
         alpha_hat = current_opacity - 0.001
         raw_alpha_hat = inverse_sigmoid(alpha_hat)
@@ -348,7 +343,9 @@ class GaussianModel:
         self.grads_histogram = self.cat_histogram(new_histogram)
 
 
-    def densify_and_split(self, grads, grad_threshold, scene_extent, N=2):
+    def densify_and_split(self, grads, grad_threshold, scene_extent, N=2, max_points=None):
+        if max_points is not None and self.get_xyz.shape[0] >= max_points:
+            return
         n_init_points = self.get_xyz.shape[0]
         # Extract points that satisfy the gradient condition
         padded_grad = torch.zeros((n_init_points), device="cuda")
@@ -377,7 +374,9 @@ class GaussianModel:
             (selected_pts_mask, torch.zeros(N * selected_pts_mask.sum(), device="cuda", dtype=bool)))
         self.prune_points(prune_filter)
 
-    def densify_and_clone(self, grads, grad_threshold, scene_extent):
+    def densify_and_clone(self, grads, grad_threshold, scene_extent, max_points=None):
+        if max_points is not None and self.get_xyz.shape[0] >= max_points:
+            return
         # Extract points that satisfy the gradient condition
         selected_pts_mask = torch.where(torch.norm(grads, dim=-1) >= grad_threshold, True, False)
         selected_pts_mask = torch.logical_and(selected_pts_mask,
@@ -396,19 +395,36 @@ class GaussianModel:
         self.densification_postfix(new_xyz, new_features_dc, new_features_rest, new_opacities, new_scaling,
                                    new_rotation, new_histogram)
 
-    def densify_and_prune(self, max_grad, min_opacity, extent, max_screen_size):
+    def densify_and_prune(self, max_grad, min_opacity, extent, max_screen_size, max_points=None):
         grads = self.xyz_gradient_accum / self.denom
         grads[grads.isnan()] = 0.0
 
-        self.densify_and_clone(grads, max_grad, extent)
-        self.densify_and_split(grads, max_grad, extent)
+        self.densify_and_clone(grads, max_grad, extent, max_points=max_points)
+        self.densify_and_split(grads, max_grad, extent, max_points=max_points)
 
         prune_mask = (self.get_opacity < min_opacity).squeeze()
-        if max_screen_size:
-            big_points_vs = self.max_radii2D > max_screen_size
-            big_points_ws = self.get_scaling.max(dim=1).values > 0.1 * extent
-            prune_mask = torch.logical_or(torch.logical_or(prune_mask, big_points_vs), big_points_ws)
         self.prune_points(prune_mask)
+
+        if max_screen_size:
+            # oversized gaussians are clamped down to a reasonable scale in place
+            # (mono_4dgs-style): no points are added or removed, so the render keeps its
+            # coverage instead of getting holes (prune) or inflating the count (split)
+            scale_max = self.get_scaling.max(dim=1).values
+            # floor the 0.1*extent clamp with an outlier threshold (5x median): the fixed
+            # ratio flags most points on small-extent datasets
+            scale_thresh = max(0.1 * extent, 5.0 * scale_max.median().item())
+            log_thresh = math.log(scale_thresh)
+            over_ws = self._scaling.amax(dim=1) > log_thresh
+            big_points_vs = self.max_radii2D > max_screen_size # screen-space diagnostic only
+            n_clamped = int(over_ws.sum().item())
+            print(f"[densify] big_vs={int(big_points_vs.sum())} clamped={n_clamped}/{self.get_xyz.shape[0]} "
+                  f"(thresh={scale_thresh:.4f}, extent={extent:.3f})")
+            if n_clamped > 0:
+                self._scaling.data[over_ws] = self._scaling.data[over_ws].clamp(max=log_thresh)
+
+        # reset max_radii2D so the screen-size criterion reflects the last interval only
+        # instead of accumulating historical maxima across the whole run
+        self.max_radii2D = torch.zeros((self.get_xyz.shape[0]), device="cuda")
 
         torch.cuda.empty_cache()
 
@@ -423,12 +439,8 @@ class GaussianModel:
         grads[grads.isnan()] = 0.0
 
         counts_column = torch.ones(update_filter.sum(), device=self.grads_histogram.device, dtype=self.grads_histogram.dtype)
-        # print("counts_column.shape", counts_column.shape)
-        # print("grads.shape", grads.shape)
-        # print("update_filter.shape", update_filter.shape)
         self.grads_histogram[update_filter, 0] = self.grads_histogram[update_filter, 0] + counts_column
         delta1 = grads.squeeze(-1) - self.grads_histogram[update_filter, 1]
-        # print("delta1.shape", delta1.shape, "self.grads_histogram[update_filter, 1].shape", self.grads_histogram[update_filter, 1].shape)
         self.grads_histogram[update_filter, 1] = self.grads_histogram[update_filter, 1] + delta1 / self.grads_histogram[update_filter, 0]
         delta2 = grads.squeeze(-1) - self.grads_histogram[update_filter, 1]
         self.grads_histogram[update_filter, 2] = self.grads_histogram[update_filter, 2] + delta1 * delta2

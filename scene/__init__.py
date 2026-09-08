@@ -44,23 +44,9 @@ class Scene:
         self.test_cameras = {}
         self.all_events = None
 
-        if os.path.exists(os.path.join(args.source_path, "sparse")):
-            scene_info = sceneLoadTypeCallbacks["Colmap"](args.source_path, args.images, args.eval)
-        elif os.path.exists(os.path.join(args.source_path, "transforms_train.json")):
-            print("Found transforms_train.json file, assuming Blender data set!")
-            scene_info = sceneLoadTypeCallbacks["Blender"](args.source_path, args.white_background, args.eval)
-        elif os.path.exists(os.path.join(args.source_path, "cameras_sphere.npz")):
-            print("Found cameras_sphere.npz file, assuming DTU data set!")
-            scene_info = sceneLoadTypeCallbacks["DTU"](args.source_path, "cameras_sphere.npz", "cameras_sphere.npz")
-        elif os.path.exists(os.path.join(args.source_path, "dataset.json")): # towards Nerf-DS
+        if os.path.exists(os.path.join(args.source_path, "dataset.json")): # towards Nerf-DS
             print("Found dataset.json file, assuming Nerfies data set!")
             scene_info = sceneLoadTypeCallbacks["nerfies"](args.source_path, args.eval)
-        elif os.path.exists(os.path.join(args.source_path, "poses_bounds.npy")):
-            print("Found calibration_full.json, assuming Neu3D data set!")
-            scene_info = sceneLoadTypeCallbacks["plenopticVideo"](args.source_path, args.eval, 24)
-        elif os.path.exists(os.path.join(args.source_path, "transforms.json")):
-            print("Found calibration_full.json, assuming Dynamic-360 data set!")
-            scene_info = sceneLoadTypeCallbacks["dynamic360"](args.source_path)
         elif os.path.exists(os.path.join(args.source_path, "cam_transforms.json")):
             print("Found cam_transforms.json, assuming Blender Event data set!")
             scene_info = sceneLoadTypeCallbacks["BlenderEvent"](args.source_path, args.is_color)

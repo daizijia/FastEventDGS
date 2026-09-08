@@ -20,24 +20,6 @@ import random
 def inverse_sigmoid(x):
     return torch.log(x / (1 - x))
 
-def cartesian_to_polar(patch):
-    # patch: (H, W)
-    device = patch.device
-    h, w = patch.shape
-
-    original_y, original_x = torch.nonzero(patch, as_tuple=True)
-
-    center_x = torch.tensor((w - 1) / 2.0, device=device)
-    center_y = torch.tensor((h - 1) / 2.0, device=device)
-
-    x = original_x.float() - center_x
-    y = center_y - original_y.float()
-
-    distance = torch.hypot(x, y)
-    theta = torch.atan2(y, x)
-
-    return theta, distance, (original_y, original_x)
-
 def PILtoTorch(pil_image, resolution):
     resized_image_PIL = pil_image.resize(resolution)
     resized_image = torch.from_numpy(np.array(resized_image_PIL)) / 255.0
@@ -45,16 +27,6 @@ def PILtoTorch(pil_image, resolution):
         return resized_image.permute(2, 0, 1)
     else:
         return resized_image.unsqueeze(dim=-1).permute(2, 0, 1)
-
-
-def ArrayToTorch(array, resolution):
-    # resized_image = np.resize(array, resolution)
-    resized_image_torch = torch.from_numpy(array)
-
-    if len(resized_image_torch.shape) == 3:
-        return resized_image_torch.permute(2, 0, 1)
-    else:
-        return resized_image_torch.unsqueeze(dim=-1).permute(2, 0, 1)
 
 
 def get_expon_lr_func(

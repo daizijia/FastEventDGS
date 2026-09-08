@@ -1,0 +1,19 @@
+# ---- training outputs & logs ----
+output/
+output.txt
+
+# ---- Python cache & build artifacts ----
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+*.so
+
+# ---- optional third-party VGGT depth backend ----
+# Default depth backend is `da3`; `vggt` is lazily imported only when running
+# with `--depth_backend vggt`. It is ~65M (mostly examples/ demo images/videos),
+# is not required to build or run, and is not part of the README install steps.
+# Clone it separately if you need that backend:
+#   https://github.com/facebookresearch/vggt
+submodules/vggt/

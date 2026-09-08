@@ -21,12 +21,6 @@ def build_bspline(camera_infos):
     ts = np.array(ts) # in seconds
 
     Rs_arr = np.array(Rs)
-    # tmp = Rs_arr.transpose(0,2,1) @ Rs_arr
-    # tmp = np.sum(tmp, axis=0) / Rs_arr.shape[0]
-    # scale = np.sqrt(tmp[0,0])
-    # # print(scale)
-
-    # Rs_scaled = Rs_arr / scale
     scale = 1.0
     Rs_scaled = Rs_arr
     Rs_scaled = Rotation.from_matrix(Rs_scaled)
@@ -177,12 +171,10 @@ def eval_poses(Rspline, Tspline, cam_infos=None):
     plt.savefig("viz_ape_rpe")
 
 def read_all_transformation(path1,path2):
-    import os
     import json
     timestamps = np.loadtxt(path2)
     with open(path1, "r") as json_file:
         contents = json.load(json_file)
-        # fovx = contents["camera_angle_x"]
         frames = contents["frames"]
         Rs = []
         Ts = []

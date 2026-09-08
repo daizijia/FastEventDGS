@@ -86,12 +86,6 @@ def array_to_blob(array):
     else:
         return np.getbuffer(array)
 
-def blob_to_array(blob, dtype, shape=(-1,)):
-    if IS_PYTHON3:
-        return np.fromstring(blob, dtype=dtype).reshape(*shape)
-    else:
-        return np.frombuffer(blob, dtype=dtype).reshape(*shape)
-
 class COLMAPDatabase(sqlite3.Connection):
 
     @staticmethod
@@ -194,5 +188,3 @@ def pipeline(scene, base_path, n_views):
 
 for scene in ['fern', 'flower', 'fortress',  'horns',  'leaves',  'orchids',  'room',  'trex']:# ['bonsai', 'counter', 'garden', 'kitchen', 'room', 'stump']:
     pipeline(scene, base_path = '/home/daizj/data/dataset/event_mar20/', n_views = 3)  # please use absolute path!
-
-# pipeline('fern', base_path = '/data1/gary/data/debug/nerf_llff_data/', n_views = 3)

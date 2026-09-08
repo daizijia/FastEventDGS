@@ -1,4 +1,4 @@
-7  #
+#
 # Copyright (C) 2023, Inria
 # GRAPHDECO research group, https://team.inria.fr/graphdeco
 # All rights reserved.
@@ -13,19 +13,18 @@ import os
 import time
 import torch
 from random import randint
-from utils.loss_utils import l1_loss, ssim, kl_divergence
+from utils.loss_utils import l1_loss, ssim
 from gaussian_renderer import render, network_gui
 import sys
 from scene import Scene, GaussianModel, DeformModel
 from utils.general_utils import safe_state, get_linear_noise_func
 import uuid
 import tqdm
-from utils.image_utils import psnr
 from argparse import ArgumentParser, Namespace
 from arguments import ModelParams, PipelineParams, OptimizationParams
 from train import training_report
 import math
-from utils.gui_utils import orbit_camera, OrbitCamera
+from utils.gui_utils import OrbitCamera
 import numpy as np
 import dearpygui.dearpygui as dpg
 
@@ -110,7 +109,7 @@ class GUI:
 
         self.viewpoint_stack = None
         self.ema_loss_for_log = 0.0
-        self.best_psnr = 0.0
+        self.best_ssim = 0.0
         self.best_iteration = 0
         self.progress_bar = tqdm.tqdm(range(opt.iterations), desc="Training progress")
         self.smooth_term = get_linear_noise_func(lr_init=0.1, lr_final=1e-15, lr_delay_mult=0.01, max_steps=20000)
@@ -386,7 +385,6 @@ class GUI:
                             self.training = False
                             dpg.configure_item("_button_train", label="start")
                         else:
-                            # self.prepare_train()
                             self.training = True
                             dpg.configure_item("_button_train", label="stop")
 
@@ -396,7 +394,7 @@ class GUI:
                     dpg.bind_item_theme("_button_train", theme_button)
 
                 with dpg.group(horizontal=True):
-                    dpg.add_text("", tag="_log_train_psnr")
+                    dpg.add_text("", tag="_log_train_ssim")
                     dpg.add_text("", tag="_log_train_log")
 
             # rendering options
@@ -568,7 +566,6 @@ class GUI:
         render_pkg_re = render(viewpoint_cam, self.gaussians, self.pipe, self.background, d_xyz, d_rotation, d_scaling, self.dataset.is_6dof)
         image, viewspace_point_tensor, visibility_filter, radii = render_pkg_re["render"], render_pkg_re[
             "viewspace_points"], render_pkg_re["visibility_filter"], render_pkg_re["radii"]
-        # depth = render_pkg_re["depth"]
 
         # Loss
         gt_image = viewpoint_cam.original_image.cuda()
@@ -594,10 +591,10 @@ class GUI:
             self.gaussians.max_radii2D[visibility_filter] = torch.max(self.gaussians.max_radii2D[visibility_filter], radii[visibility_filter])
 
             # Log and save
-            cur_psnr = training_report(self.tb_writer, self.iteration, Ll1, loss, l1_loss, self.iter_start.elapsed_time(self.iter_end), self.testing_iterations, self.scene, render, (self.pipe, self.background), self.deform, self.dataset.load2gpu_on_the_fly, self.dataset.is_6dof)
+            cur_ssim = training_report(self.tb_writer, self.iteration, Ll1, loss, l1_loss, self.iter_start.elapsed_time(self.iter_end), self.testing_iterations, self.scene, render, (self.pipe, self.background), self.deform, self.dataset.load2gpu_on_the_fly, self.dataset.is_6dof)
             if self.iteration in self.testing_iterations:
-                if cur_psnr.item() > self.best_psnr:
-                    self.best_psnr = cur_psnr.item()
+                if float(cur_ssim) > self.best_ssim:
+                    self.best_ssim = float(cur_ssim)
                     self.best_iteration = self.iteration
 
             if self.iteration in self.saving_iterations:
@@ -628,11 +625,11 @@ class GUI:
 
         if self.gui:
             dpg.set_value(
-                "_log_train_psnr",
-                "Best PSNR = {} in Iteration {}".format(self.best_psnr, self.best_iteration)
+                "_log_train_ssim",
+                "Best SSIM = {} in Iteration {}".format(self.best_ssim, self.best_iteration)
             )
         else:
-            print("Best PSNR = {} in Iteration {}".format(self.best_psnr, self.best_iteration))
+            print("Best SSIM = {} in Iteration {}".format(self.best_ssim, self.best_iteration))
         self.iteration += 1
 
         if self.gui:
@@ -768,14 +765,11 @@ if __name__ == "__main__":
     safe_state(args.quiet)
 
     # Start GUI server, configure and run training
-    # network_gui.init(args.ip, args.port)
     torch.autograd.set_detect_anomaly(args.detect_anomaly)
     gui = GUI(args=args, dataset=lp.extract(args), opt=op.extract(args), pipe=pp.extract(args),testing_iterations=args.test_iterations, saving_iterations=args.save_iterations)
 
     if args.gui:
         gui.render()
-    # else:
-    #     gui.train(args.iterations)
     
     # All done
     print("\nTraining complete.")

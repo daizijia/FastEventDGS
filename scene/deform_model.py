@@ -1,6 +1,4 @@
 import torch
-import torch.nn as nn
-import torch.nn.functional as F
 from utils.time_utils import DeformNetwork
 import os
 from utils.system_utils import searchForMaxIteration
@@ -13,6 +11,11 @@ class DeformModel:
         self.spatial_lr_scale = 5 # 0.0001 # 5
 
     def step(self, xyz, time_emb):
+        # gradient checkpointing: full-N deform activations (~N*W*D*2*4B, ~6.5 GiB per call at
+        # N=400k) dominate GPU memory; the MLP forward is cheap so recomputing it in backward
+        # is a clear win. use_reentrant=False keeps parameter grads working with non-grad inputs.
+        if self.deform.training and torch.is_grad_enabled():
+            return torch.utils.checkpoint.checkpoint(self.deform, xyz, time_emb, use_reentrant=False)
         return self.deform(xyz, time_emb)
 
     def train_setting(self, training_args):

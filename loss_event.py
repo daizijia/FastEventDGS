@@ -2,9 +2,8 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from pytorch_msssim import SSIM
-import numpy as np
-from utils.flow_utils import get_optical_flow_batch, warp_events_batch, warp_events, get_deltaL, project_points_to_image
-from utils.image_utils import bayer_filter, gamma_correction, calculate_spatial_gradients, rgb2gray, inv_bayer_filter
+from utils.flow_utils import get_deltaL, project_points_to_image
+from utils.image_utils import bayer_filter, calculate_spatial_gradients, inv_bayer_filter
 
 class EventLoss(nn.Module):
 
@@ -12,6 +11,9 @@ class EventLoss(nn.Module):
         super(EventLoss, self).__init__()
         self.mse_loss = nn.MSELoss()
         self.device = device
+        # cached SSIM module: avoids re-instantiating a conv module (and CPU->GPU buffer
+        # transfer) on every event_ssim_loss call
+        self.ssim_module = SSIM(data_range=1.0, size_average=True, channel=1).to(device)
 
     def event_component(self, events:torch.Tensor, rendered:torch.Tensor, rendered_before:torch.Tensor,
                            events_threshold_negpos:torch.Tensor, map_num = 5):
@@ -30,22 +32,11 @@ class EventLoss(nn.Module):
         return E, E_hat, event_mask, esi_maps_tuple
 
 
-    def l2_normalize(self, img):
-        norm = torch.norm(img + 1e-6, p=2)
-        return img / norm
-
     def event_textureless_loss(self, E, E_hat, event_mask, events_threshold_negpos):
         res = torch.abs(E - E_hat)
         res = res * ~ event_mask
         loss = torch.relu(res - events_threshold_negpos[0]) 
         return loss.mean()
-    
-    def white_balance_loss(self, rendered_mean, alpha = 20):
-        # rendered_mean: value range [0, 1]
-        # enforce gray world
-        # ref inc-eventgs
-        smooth_abs = torch.sqrt((rendered_mean - 0.5) ** 2 + 1e-6)
-        return torch.sigmoid(alpha * (smooth_abs - 0.25))
     
     def events_single_integral_new(self, events:torch.Tensor, h:int, w:int, events_threshold_negpos:torch.Tensor, map_num = 5):
 
@@ -113,7 +104,10 @@ class EventLoss(nn.Module):
         X = E.unsqueeze(0) # (1,H,W) to (1,1,H,W)
         Y = E_hat.unsqueeze(0) # (1,H,W) to (1,1,H,W)
         
-        ssim_module = SSIM(data_range=data_range, size_average=size_average, channel=channel)
+        if data_range == 1.0 and size_average and channel == 1:
+            ssim_module = self.ssim_module # cached module on self.device
+        else: # fall back to on-the-fly construction for non-default params
+            ssim_module = SSIM(data_range=data_range, size_average=size_average, channel=channel).to(X.device)
         ssim_loss = 1 - ssim_module(X, Y)
         return ssim_loss
     
@@ -127,38 +121,29 @@ class EventLoss(nn.Module):
         )
         return spatial_loss
 
-    def event_count_map(self, events, h, w):
-
-        # check the validation of the events
-        # easy to have cuda out of memory, must remove illegal values
-        # Remove events with negative coordinates
-        valid_mask = (events[:, 1] >= 0) & (events[:, 2] >= 0) & (events[:, 1] < w) & (events[:, 2] < h)
-        events = events[valid_mask]
-        count_map = torch.zeros(h+1, w+1, 1).to(events.device)
-
-        x = events[:, 1].long()
-        y = events[:, 2].long()
-        p = events[:, 3]
-        ones = torch.ones_like(p) 
-
-        count_map.index_put_((y, x), ones, accumulate=True)
-
-        return count_map
-
-    def compute_score(self, warp_count_map, ori_count_map):
-
-        mean_warp = torch.mean(warp_count_map)
-        mean_ori = torch.mean(ori_count_map) # for normalization
-
-        return (warp_count_map - mean_warp) / (ori_count_map - mean_ori), - (mean_warp / mean_ori)
-    
-    def event_flow_loss(self, img_before, events, flow, rectify_mask, iteration):
+    def event_flow_loss(self, img_before, events, flow, rectify_mask):
         """
         img_before: [1, H, W] / [3, H, W] lastest reconstructed image
         optical_flows: a list of [H, W, 2] flows
         """
+        h, w = img_before.shape[1], img_before.shape[2]
+        event_deltaL, event_mask, _ = self.events_single_integral(events, h, w, torch.tensor([0.1, 0.1]))
+
+        if rectify_mask is not None:
+            event_mask = event_mask * rectify_mask
+
+        # event-support gate: zero flow outside the event support (no supervision value
+        # there); the mask is grad-free, so masked-in pixels still backprop.
+        flow = flow * event_mask.unsqueeze(-1).to(flow.dtype)
+        # robust plausibility gate: floater clusters produce radial fan flow far above
+        # the true motion; zero flow above 5x the on-mask median (4px floor for early iters).
+        with torch.no_grad():
+            mag = flow.norm(dim=-1)
+            med = mag[event_mask].median() if event_mask.any() else mag.median()
+            thr = torch.clamp(5.0 * med, min=4.0)
+            flow = torch.where(mag.unsqueeze(-1) <= thr, flow, torch.zeros_like(flow))
+
         if img_before.shape[0] == 3:
-            # img_before = rgb2gray(img_before)
             grad_x_r, grad_y_r, grad_magnitude_r = calculate_spatial_gradients(img_before[0].unsqueeze(0))
             grad_x_b, grad_y_b, grad_magnitude_b = calculate_spatial_gradients(img_before[1].unsqueeze(0))
             grad_x_g, grad_y_g, grad_magnitude_g = calculate_spatial_gradients(img_before[2].unsqueeze(0))
@@ -169,81 +154,18 @@ class EventLoss(nn.Module):
             pred_deltaL = torch.cat([pred_deltaL_r, pred_deltaL_b, pred_deltaL_g], dim=1)
             pred_deltaL = bayer_filter(pred_deltaL[0])
             pred_deltaL = pred_deltaL.unsqueeze(0)
-            # print(pred_deltaL.shape)
         else:
             grad_x, grad_y, grad_magnitude = calculate_spatial_gradients(img_before) # then bayer filter?
             pred_deltaL = get_deltaL(grad_x, grad_y, flow)
-        h, w = img_before.shape[1], img_before.shape[2]
-        # warped_events = warp_events(events, flow)
-        # warped_esi_map, event_mask = self.events_single_integral(warped_events, h, w, torch.tensor([0.25, 0.25]))
-        # event_deltaL = warped_esi_map
-        event_deltaL, event_mask, _ = self.events_single_integral(events, h, w, torch.tensor([0.1, 0.1]))
 
-        if rectify_mask is not None:
-            event_mask = event_mask * rectify_mask
-
-        # + is 2e-4 - is 2.63e-4
-        Loss = event_mask * torch.abs(event_deltaL[0]/(torch.norm(event_deltaL[0],p=2)+1e-6) + pred_deltaL[0,0]/(torch.norm(pred_deltaL[0,0],p=2)+1e-6))
-        # Loss = torch.abs(event_deltaL[0]/(torch.norm(event_deltaL[0],p=2)+1e-6) - pred_deltaL[0,0]/(torch.norm(pred_deltaL[0,0],p=2)+1e-6))
-        # test visualize event_deltaL[0] and pred_deltaL[0,0]
-        if iteration == 10000 or iteration == 15000 or iteration == 5000 or iteration == 12000:
-            tmp1 = event_deltaL[0]/(torch.norm(event_deltaL[0],p=2)+1e-6)
-            tmp2 = pred_deltaL[0,0]/(torch.norm(pred_deltaL[0,0],p=2)+1e-6)
-            vis_test(tmp1.unsqueeze(0), tmp2.unsqueeze(0))
-            flow_viz = viz_flow(flow)
-            draw_flow_arrows(flow, step=16, background=flow_viz)
-            # vis_test(event_deltaL[0].unsqueeze(0), pred_deltaL[0,0].unsqueeze(0))
-        # return
+        # pred_deltaL ~ L_b(p) - L_b(p-f) is the NEGATED event observation, so event+pred
+        # cancels when the flow is correct. sqrt-norm is NaN-safe at x=0 (backward 0/0);
+        # restricting it to the event support keeps outlier pixels from absorbing the scale.
+        def _l2norm(x):
+            return x / torch.sqrt((event_mask * x * x).sum() + 1e-12)
+        Loss = event_mask * torch.abs(_l2norm(event_deltaL[0]) + _l2norm(pred_deltaL[0, 0]))
+        # mean over ALL pixels keeps the loss scale (and the tuned lambda weighting) unchanged
         return Loss.mean()
-
-    def get_weight(self, event_list, depth_maps, view_cams, K = None): # start from this func
-
-        def save_event_list_depth_map_pose(event_list, depth_maps, poses):
-            poses = np.array(poses)
-            import os
-            import shutil
-            
-            # Create directory if it doesn't exist
-            mid_dir = '../test/mid/'
-            if os.path.exists(mid_dir):
-                # Clean the directory by removing all files
-                for file in os.listdir(mid_dir):
-                    file_path = os.path.join(mid_dir, file)
-                    if os.path.isfile(file_path):
-                        os.remove(file_path)
-                    elif os.path.isdir(file_path):
-                        shutil.rmtree(file_path)
-            else:
-                # Create the directory if it doesn't exist
-                os.makedirs(mid_dir)
-            np.save('../test/mid/poses.npy', poses)
-            for i, depth_map in enumerate(depth_maps):
-                depth_map = depth_map.squeeze(0)
-                depth_map_np = depth_map.detach().cpu().numpy()
-                np.save(f'../test/mid/depth_map_{i}.npy', depth_map_np)
-            for i, event in enumerate(event_list):
-                event = event.detach().cpu().numpy()
-                np.save(f'../test/mid/event_{i}.npy', event)
-        
-        h, w = view_cams[0].image_height, view_cams[0].image_width
-
-        flow_batch, poses = get_optical_flow_batch(depth_maps, view_cams, K)
-        warped_events = warp_events_batch(event_list, flow_batch)
-        warped_count_map = self.event_count_map(warped_events, h, w) 
-        ori_count_map = self.event_count_map(torch.cat(event_list, dim=0), h, w)
-        score, mean_count = self.compute_score(warped_count_map, ori_count_map) # could be loss
-        
-        score_mask = torch.zeros_like(score, device=score.device)
-        score_mask[score!=-mean_count] = True
-        
-        # test part
-        # flow_viz = viz_flow(flow_batch[0])
-        # draw_flow_arrows(flow_batch[0], step=16, background=flow_viz)
-        # viz_weight(weight_map, score)
-        # save_event_list_depth_map_pose(event_list, depth_maps, poses)
-        # return
-
-        return score, score_mask, warped_count_map, flow_batch
 
     def event_motion_loss(self, gs_centers, depth_map_before, depth_map, patch_type, esi_maps, view_cams, K, is_color = False):
         """
@@ -268,7 +190,10 @@ class EventLoss(nn.Module):
             mean_2ds.append(mean_2d)
         valid_mask = torch.all(torch.stack(valid_masks, dim=0), dim=0)
         final_mask = torch.logical_and(valid_mask, depth_mask)
-        # print(torch.sum(final_mask))
+        if final_mask.sum() == 0: # no center survived the depth/validity filters (common right
+            # after warm_up, while depth maps are still coarse): get_patch_size would return an
+            # empty tensor and split_batch's torch.max(patch_size) raises on numel()==0
+            return torch.tensor(0.0, device=gs_centers.device), None
         mean_2ds = torch.stack(mean_2ds, dim=0)
         mean_2ds = mean_2ds[:,final_mask,:]
         patch_size = self.get_patch_size(mean_2ds[0], esi_maps[0], patch_type)
@@ -285,19 +210,31 @@ class EventLoss(nn.Module):
             patches.append(patch)
 
         patches = torch.stack(patches, dim=0) # [b, n, c, h, w]
-        # print(patches.shape)
-        # min_p = patches.min()
-        # max_p = patches.max()
-        # patches = (patches - min_p) / (max_p - min_p)
+        if patches.shape[1] == 0: # no valid center passed the filters: min/max and mse would fail
+            return torch.tensor(0.0, device=patches.device), None
+        # per-patch standardization + variance filter (replaces the global min/max norm):
+        # each patch uses its own mean/std (not detached -> affine-invariant, no flattening
+        # degenerate), and near-flat patches are dropped from supervision.
+        patch_flat = patches.flatten(2)                                # [b, n, c*h*w]
+        patch_mean = patch_flat.mean(dim=2)                            # [b, n]
+        patch_std = patch_flat.std(dim=2)                              # [b, n]
+        # adaptive floor: 10% of the typical patch std, with an absolute minimum so an
+        # all-flat stack (pure sampling noise) drops out entirely instead of being supervised
+        std_floor = torch.clamp(0.1 * patch_std.median(), min=1e-3)
+        informative = (patch_std > std_floor).all(dim=0)               # [n] structured in every view
+        if informative.sum() == 0:
+            return torch.tensor(0.0, device=patches.device), None
+        patches = patches[:, informative]
+        patch_mean = patch_mean[:, informative]
+        patch_std = patch_std[:, informative]
+        patches = (patches - patch_mean[:, :, None, None, None]) / (patch_std[:, :, None, None, None] + 1e-6)
         view1 = patches[:-1]
         view2 = patches[1:]
         loss = self.mse_loss(view1, view2)
 
-        # test
-        random_idx = torch.randperm(mean_2ds.shape[0])[0]
+        # test: pick a random PATCH (dim 1), not a view index (dim 0, size V)
+        random_idx = torch.randperm(patches.shape[1])[0]
         test = patches[:,random_idx,:,:,:] # bchw
-        # print(test.shape)
-        # return
         b, c, h, w = test.shape
         test = test.permute(1, 2, 0, 3).reshape(c, h, -1)
         
@@ -416,126 +353,3 @@ class EventLoss(nn.Module):
         depth_mask = torch.logical_and(depth_mask1, depth_mask2)
         final_mask[valid_mask] = depth_mask
         return final_mask
-    
-    
-def vis_test(E, E_hat): # TODO: align them at same image
-    import matplotlib.pyplot as plt
-
-    # Convert tensors to numpy arrays
-    E_np = E.detach().cpu().numpy().transpose(1,2,0)
-    E_hat_np = E_hat.detach().cpu().numpy().transpose(1,2,0)
-    # Create a figure with two subplots
-    fig, (ax1, ax2, ax3) = plt.subplots(1, 3, figsize=(15, 5))
-    # Plot E
-    im1 = ax1.imshow(E_np, cmap='viridis')
-    ax1.set_title('E')
-    # Plot E_hat
-    im2 = ax2.imshow(E_hat_np, cmap='viridis')
-    ax2.set_title('E_hat')  
-    # Plot E-E_hat
-    im3 = ax3.imshow(E_np+E_hat_np, cmap='viridis')
-    ax3.set_title('E-E_hat')     
-    # Add a single color bar for all plots
-    fig.colorbar(im3, ax=[ax1, ax2, ax3], orientation='vertical', fraction=0.02, pad=0.04)
-    # Save the figure
-    plt.savefig('event_comparison.png')
-    plt.close()
-
-def viz_event_gt(events, render_intensity, gt_intensity_before):
-    import matplotlib.pyplot as plt
-    import numpy as np
-    events_np = events.detach().cpu().numpy()
-    render_intensity = render_intensity.squeeze(0)
-    render_intensity_np = render_intensity.detach().cpu().numpy()
-    gt_intensity_before = gt_intensity_before.squeeze(0)
-    gt_intensity_before_np = gt_intensity_before.detach().cpu().numpy()
-    
-    xnp = events_np[:,1]
-    ynp = events_np[:,2]
-    pnp = events_np[:,3]
-
-    idx_pos = np.asarray(pnp) > 0
-    idx_neg = np.logical_not(idx_pos)
-
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(30, 15))
-    ax1.imshow(render_intensity_np, cmap='gray')
-    ax1.scatter(xnp[idx_pos], ynp[idx_pos], c='b', s=0.1, alpha=0.1, label='Positive Events')
-    ax1.scatter(xnp[idx_neg], ynp[idx_neg], c='r', s=0.1, alpha=0.1, label='Negative Events')
-
-    ax2.imshow(gt_intensity_before_np, cmap='gray')
-    ax2.scatter(xnp[idx_pos], ynp[idx_pos], c='b', s=0.1, alpha=0.1, label='Positive Events')
-    ax2.scatter(xnp[idx_neg], ynp[idx_neg], c='r', s=0.1, alpha=0.1, label='Negative Events')
-
-    plt.savefig('event_on_intensity.png')
-    plt.close()
-
-def viz_flow(flow):
-    import cv2
-    flow_np = flow.detach().cpu().numpy()
-    h, w = flow_np.shape[:2]
-    fx, fy = flow_np[..., 0], flow_np[..., 1]
-
-    magnitude = np.sqrt(fx**2 + fy**2)
-    angle = np.arctan2(fy, fx)  # angle in radians
-
-    hsv = np.zeros((h, w, 3), dtype=np.uint8)
-    hsv[..., 0] = ((angle + np.pi) / (2 * np.pi) * 180).astype(np.uint8)  # Hue
-    hsv[..., 1] = 255  # Full saturation
-    hsv[..., 2] = np.clip((magnitude / np.max(magnitude)) * 255, 0, 255).astype(np.uint8)  # Value
-
-    flow_viz = cv2.cvtColor(hsv, cv2.COLOR_HSV2RGB)
-    return flow_viz
-
-def viz_weight(weight_map, score_map):
-    import matplotlib.pyplot as plt
-    import numpy as np
-
-    weight_map_np = weight_map.detach().cpu().numpy()
-    score_map_np = score_map.detach().cpu().numpy()
-    
-    background_mask1 = weight_map_np > 0
-    background_mask2 = score_map_np > 0
-
-    fig, axes = plt.subplots(2, 2, figsize=(20, 20))
-    im1 = axes[0, 0].imshow(weight_map_np, cmap='viridis')
-    im2 = axes[0, 1].imshow(background_mask1)
-    im3 = axes[1, 0].imshow(score_map_np, cmap='viridis')
-    im4 = axes[1, 1].imshow(background_mask2)
-    fig.colorbar(im1, ax=[axes[0, 0]], orientation='vertical', fraction=0.02, pad=0.04)
-    fig.colorbar(im3, ax=[axes[1, 0]], orientation='vertical', fraction=0.02, pad=0.04)
-    plt.savefig('weight_map.png')
-    plt.close()
-
-def draw_flow_arrows(flow, step=16, background=None, scale=1, title='Optical Flow (Arrows)'):
-    import matplotlib.pyplot as plt
-    import numpy as np
-    """
-    Draws optical flow as arrows on a quiver plot.
-
-    Parameters:
-    - flow: (H, W, 2) optical flow array
-    - step: spacing between arrows (pixels)
-    - background: (H, W, 3) image to show behind arrows (optional)
-    - scale: scale factor for arrow size
-    """
-    flow_np = flow.detach().cpu().numpy()
-    h, w = flow_np.shape[:2]
-    fx, fy = flow_np[..., 0], flow_np[..., 1]
-
-    y, x = np.mgrid[step//2:h:step, step//2:w:step]
-    u = fx[y, x] * scale
-    v = fy[y, x] * scale
-
-    plt.figure(figsize=(5, 3.5))
-    if background is not None:
-        plt.imshow(background, cmap='gray')
-    else:
-        plt.imshow(np.zeros((h, w)), cmap='gray')
-
-    plt.quiver(x, y, u, v, color='red', angles='xy', scale_units='xy', width=0.0025)
-    plt.title(title)
-    plt.axis('off')
-    plt.savefig('flow_arrows.png')
-    plt.close()
-    
-

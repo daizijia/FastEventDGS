@@ -30,8 +30,6 @@ from utils.graphics_utils import getIntrinsicMatrix
 
 def recover_pose(R,T):
     pose = np.eye(4)
-    # R = -R.T
-    # T = -T # same
     R = R.T
     T = T
     pose[:3, :3] = R
@@ -111,7 +109,6 @@ def gaussian_trajectory(dataset: ModelParams, iteration: int, num_frames: int):
         # compute the time index of gaussians
         time_series = np.linspace(start_fid.cpu().numpy(), end_fid.cpu().numpy(), num_frames).reshape(-1)
 
-        # print(time_series.shape)
         # from spline create new view_cams
         view_cams = get_viewcams_from_spline(time_series * 1e9, Rspline, Tspline, cam_intri, device='cuda')
         
@@ -120,11 +117,11 @@ def gaussian_trajectory(dataset: ModelParams, iteration: int, num_frames: int):
         gaussian_trajectory = []
         for i in range(time_series.shape[0]):
             fid = view_cams[i].fid
-            # print(fid)
             xyz = gaussians.get_xyz
             time_input = fid.unsqueeze(0).expand(xyz.shape[0], -1)
-            d_xyz, d_rotation, d_scaling, d_color = deform.step(xyz.detach(), time_input)
-            # d_xyz, d_rotation, d_scaling = 0.05 * d_xyz, 0.05 * d_rotation, 0.05 * d_scaling
+            d_xyz, d_rotation, d_scaling = deform.step(xyz.detach(), time_input)
+            if not dataset.is_blender:
+                d_xyz, d_rotation, d_scaling = 0.05 * d_xyz, 0.05 * d_rotation, 0.05 * d_scaling
             # project the gaussians to the image plane
             mean_3d = gaussians.get_xyz + d_xyz # [n,3]
             mean_3d_homo = torch.cat((mean_3d, torch.ones_like(mean_3d[:, 0:1])), dim=1)
@@ -135,7 +132,6 @@ def gaussian_trajectory(dataset: ModelParams, iteration: int, num_frames: int):
 
             pose, scale = recover_pose(view_cams[i].R, view_cams[i].T)
             pose = pose.type(mean_3d_homo.dtype)
-            # P_camera = pose @ mean_3d_homo.T
             P_camera = pose @ mean_3d_homo.T
             P_camera[:3, :] = P_camera[:3, :] / P_camera[2, :]
             mean2d = (intri @ P_camera).T
@@ -143,10 +139,6 @@ def gaussian_trajectory(dataset: ModelParams, iteration: int, num_frames: int):
             mean2d = mean2d[:, :2] # / mean2d[:, 2:3]
             index_gs = torch.arange(mean_3d.shape[0], device=xyz.device)
             time_value = torch.ones_like(index_gs) * time_series[i]
-            # print(mean2d.shape, torch.max(mean2d), torch.min(mean2d),torch.mean(mean2d))
-            # print(index_gs.shape)
-            # print(time_value.shape)
-            # return
             mean2d_idx_time = torch.cat((mean2d, index_gs.unsqueeze(1), time_value.unsqueeze(1)), dim=1)
             gaussian_trajectory.append(mean2d_idx_time)
 
@@ -181,9 +173,10 @@ def image_plane_traj(dataset: ModelParams, iteration: int, fid: float, num_frame
         xyz = gaussians.get_xyz
         fid_torch = torch.tensor([fid],device='cuda')
         time_input = fid_torch.unsqueeze(0).expand(xyz.shape[0], -1)
-        d_xyz, d_rotation, d_scaling, d_color = deform.step(xyz.detach(), time_input)
-        results = render(view_cam, gaussians, pipeline, background, d_xyz, d_rotation, d_scaling, d_color, is_6dof=False)
-        # results = render(view_gts[0], gaussians, pipeline, background, d_xyz, d_rotation, d_scaling, d_color, is_6dof=False)
+        d_xyz, d_rotation, d_scaling = deform.step(xyz.detach(), time_input)
+        if not dataset.is_blender:
+            d_xyz, d_rotation, d_scaling = 0.05 * d_xyz, 0.05 * d_rotation, 0.05 * d_scaling
+        results = render(view_cam, gaussians, pipeline, background, d_xyz, d_rotation, d_scaling, is_6dof=False)
         
         num_points = xyz.shape[0]
         rng = np.random.default_rng()
@@ -197,18 +190,12 @@ def image_plane_traj(dataset: ModelParams, iteration: int, fid: float, num_frame
             fid_next = fid + i * 0.001
             view_cam_next = get_viewcams_from_spline([fid_next * 1e9], Rspline, Tspline, cam_intri, device='cuda')[0]
             rot_hist.append(view_cam_next.R)
-            # pose test
-            # if i == 0:
-            # rot_sp = view_cam_next.R
-            # trans_sp = view_cam_next.T
-            # print(rot_gt)
-            # print(rot_sp.T @ rot_gt)
-            # print(trans_sp - trans_gt)
-            # view_cam_next = view_gts[0]
 
             fid_next_torch = torch.tensor([fid_next],device='cuda')
             time_input_next = fid_next_torch.unsqueeze(0).expand(xyz.shape[0], -1)
-            d_xyz_next, d_rotation_next, d_scaling_next, d_color_next = deform.step(xyz.detach(), time_input_next)
+            d_xyz_next, d_rotation_next, d_scaling_next = deform.step(xyz.detach(), time_input_next)
+            if not dataset.is_blender:
+                d_xyz_next, d_rotation_next, d_scaling_next = 0.05 * d_xyz_next, 0.05 * d_rotation_next, 0.05 * d_scaling_next
             mean_3d = gaussians.get_xyz + d_xyz_next # [n,3]
             mean_3d_homo = torch.cat((mean_3d, torch.ones_like(mean_3d[:, 0:1])), dim=1)
             # projection matrix
@@ -278,12 +265,10 @@ def image_plane_traj_batch(dataset: ModelParams, iteration: int, time_interval: 
         colors = rng.uniform(0, 1, size=(num_points, 3))
         all_events = scene.all_events
 
-        # opacity = gaussians.get_opacity
-        # opacity_mask = opacity > 0.8
         if len(view_cams) > 300:
         # Uniformly sample 300 views if there are more than 300
             step = len(view_cams) // 300
-        if step == 0:
+        else:
             step = 1
         view_cams = [view_cams[i] for i in range(0, len(view_cams), step)][:300]
 
@@ -291,12 +276,11 @@ def image_plane_traj_batch(dataset: ModelParams, iteration: int, time_interval: 
             traj = []
             fid = view_cam.fid
             time_input = fid.unsqueeze(0).expand(xyz.shape[0], -1)
-            d_xyz, d_rotation, d_scaling, d_color = deform.step(xyz.detach(), time_input)
-            d_xyz, d_rotation, d_scaling = 0.05 * d_xyz, 0.05 * d_rotation, 0.05 * d_scaling
-            results = render(view_cam, gaussians, pipeline, background, d_xyz, d_rotation, d_scaling, d_color, is_6dof=False)
+            d_xyz, d_rotation, d_scaling = deform.step(xyz.detach(), time_input)
+            if not dataset.is_blender:
+                d_xyz, d_rotation, d_scaling = 0.05 * d_xyz, 0.05 * d_rotation, 0.05 * d_scaling
+            results = render(view_cam, gaussians, pipeline, background, d_xyz, d_rotation, d_scaling, is_6dof=False)
             image = results["render"]
-            image = image[0, :, :].unsqueeze(0)
-            # image = view_cam.original_image
             events = None
             if j != len(view_cams) - 1:
                 event_id = view_cam.closest_event_index
@@ -307,18 +291,17 @@ def image_plane_traj_batch(dataset: ModelParams, iteration: int, time_interval: 
             for i in range(num_frames):
                 fid_next = fid + i * time_interval
                 fid_next_numpy = fid_next.cpu().numpy()
-                # print(fid_next)
                 view_cam_next = get_viewcams_from_spline(fid_next_numpy * 1e9, Rspline, Tspline, cam_intri, device='cuda')[0]
                 time_input_next = fid_next.unsqueeze(0).expand(xyz.shape[0], -1)
-                d_xyz_next, d_rotation_next, d_scaling_next, d_color_next = deform.step(xyz.detach(), time_input_next)
-                d_xyz_next, d_rotation_next, d_scaling_next = 0.05 * d_xyz_next, 0.05 * d_rotation_next, 0.05 * d_scaling_next
+                d_xyz_next, d_rotation_next, d_scaling_next = deform.step(xyz.detach(), time_input_next)
+                if not dataset.is_blender:
+                    d_xyz_next, d_rotation_next, d_scaling_next = 0.05 * d_xyz_next, 0.05 * d_rotation_next, 0.05 * d_scaling_next
                 mean_3d = gaussians.get_xyz + d_xyz_next # [n,3]
                 mean_3d_homo = torch.cat((mean_3d, torch.ones_like(mean_3d[:, 0:1])), dim=1)
                 # projection matrix
 
                 intri = getIntrinsicMatrix(view_cam_next.image_width, view_cam_next.image_height, view_cam_next.FoVx, view_cam_next.FoVy)
                 intri = intri.to(mean_3d_homo.device)
-                # print(intri)
                 pose, _ = recover_pose(view_cam_next.R, view_cam_next.T)
                 pose = pose.type(mean_3d_homo.dtype)
                 P_camera = pose @ mean_3d_homo.T
@@ -331,50 +314,42 @@ def image_plane_traj_batch(dataset: ModelParams, iteration: int, time_interval: 
             traj = traj.view(num_frames, -1, 2)
             # to numpy
             image = image.permute(1, 2, 0).detach().cpu().numpy()
-            # traj = traj[:,opacity_mask.squeeze(-1),:]
             traj = traj.detach().cpu().numpy()
-            traj = traj[:,::10,:]
             visualize_gs_traj(image, traj, colors, os.path.join(base_dir, "{:04d}.png".format(j)), events=None)
             
-def render_set(model_path, load2gpu_on_the_fly, is_6dof, name, iteration, views, gaussians, pipeline, background, deform):
+def render_set(model_path, load2gpu_on_the_fly, is_6dof, name, iteration, views, gaussians, pipeline, background, deform, is_blender=True):
     render_path = os.path.join(model_path, name, "ours_{}".format(iteration), "renders")
     gts_path = os.path.join(model_path, name, "ours_{}".format(iteration), "gt")
     depth_path = os.path.join(model_path, name, "ours_{}".format(iteration), "depth")
 
     makedirs(render_path, exist_ok=True)
-    # makedirs(gts_path, exist_ok=True)
     makedirs(depth_path, exist_ok=True)
 
     t_list = []
 
-    # print(len(views))
     if len(views) > 300:
         # Uniformly sample 300 views if there are more than 300
         step = len(views) // 300
         if step == 0:
             step = 1
         views = [views[i] for i in range(0, len(views), step)][:300]
-    # print(len(views))
 
     for idx, view in enumerate(tqdm(views, desc="Rendering progress")):
         if load2gpu_on_the_fly:
             view.load2device()
         fid = view.fid
-        # print(fid)
         xyz = gaussians.get_xyz
         time_input = fid.unsqueeze(0).expand(xyz.shape[0], -1)
-        d_xyz, d_rotation, d_scaling, d_color = deform.step(xyz.detach(), time_input)
-        d_xyz, d_rotation, d_scaling = 0.05 * d_xyz, 0.05 * d_rotation, 0.05 * d_scaling
-        results = render(view, gaussians, pipeline, background, d_xyz, d_rotation, d_scaling, d_color, is_6dof)
-        rendering = results["render"][0, :, :].unsqueeze(0) # no color
-        # rendering = results["render"]
+        d_xyz, d_rotation, d_scaling = deform.step(xyz.detach(), time_input)
+        if not is_blender:
+            d_xyz, d_rotation, d_scaling = 0.05 * d_xyz, 0.05 * d_rotation, 0.05 * d_scaling
+        results = render(view, gaussians, pipeline, background, d_xyz, d_rotation, d_scaling, is_6dof)
+        rendering = results["render"]
 
         depth = results["depth"]
         depth_normalized = depth / (depth.max() + 1e-5)
 
-        # gt = view.original_image[0:3, :, :]
         torchvision.utils.save_image(rendering, os.path.join(render_path, '{0:05d}'.format(idx) + ".png"))
-        # torchvision.utils.save_image(gt, os.path.join(gts_path, '{0:05d}'.format(idx) + ".png"))
         torchvision.utils.save_image(depth_normalized, os.path.join(depth_path, '{0:05d}'.format(idx) + ".png"))
         depth_map = depth.cpu().numpy()
         np.save(os.path.join(depth_path, '{0:05d}'.format(idx) + ".npy"), depth_map)
@@ -387,9 +362,10 @@ def render_set(model_path, load2gpu_on_the_fly, is_6dof, name, iteration, views,
         torch.cuda.synchronize()
         t_start = time.time()
 
-        d_xyz, d_rotation, d_scaling, d_color = deform.step(xyz.detach(), time_input)
-        d_xyz, d_rotation, d_scaling = 0.05 * d_xyz, 0.05 * d_rotation, 0.05 * d_scaling
-        results = render(view, gaussians, pipeline, background, d_xyz, d_rotation, d_scaling, d_color, is_6dof)
+        d_xyz, d_rotation, d_scaling = deform.step(xyz.detach(), time_input)
+        if not is_blender:
+            d_xyz, d_rotation, d_scaling = 0.05 * d_xyz, 0.05 * d_rotation, 0.05 * d_scaling
+        results = render(view, gaussians, pipeline, background, d_xyz, d_rotation, d_scaling, is_6dof)
 
         torch.cuda.synchronize()
         t_end = time.time()
@@ -400,7 +376,7 @@ def render_set(model_path, load2gpu_on_the_fly, is_6dof, name, iteration, views,
     print(f'Test FPS: \033[1;35m{fps:.5f}\033[0m, Num. of GS: {xyz.shape[0]}')
 
 
-def interpolate_time(model_path, load2gpt_on_the_fly, is_6dof, name, iteration, views, gaussians, pipeline, background, deform):
+def interpolate_time(model_path, load2gpt_on_the_fly, is_6dof, name, iteration, views, gaussians, pipeline, background, deform, is_blender=True):
     render_path = os.path.join(model_path, name, "interpolate_{}".format(iteration), "renders")
     depth_path = os.path.join(model_path, name, "interpolate_{}".format(iteration), "depth")
 
@@ -418,6 +394,8 @@ def interpolate_time(model_path, load2gpt_on_the_fly, is_6dof, name, iteration, 
         xyz = gaussians.get_xyz
         time_input = fid.unsqueeze(0).expand(xyz.shape[0], -1)
         d_xyz, d_rotation, d_scaling = deform.step(xyz.detach(), time_input)
+        if not is_blender:
+            d_xyz, d_rotation, d_scaling = 0.05 * d_xyz, 0.05 * d_rotation, 0.05 * d_scaling
         results = render(view, gaussians, pipeline, background, d_xyz, d_rotation, d_scaling, is_6dof)
         rendering = results["render"]
         renderings.append(to8b(rendering.cpu().numpy()))
@@ -431,14 +409,12 @@ def interpolate_time(model_path, load2gpt_on_the_fly, is_6dof, name, iteration, 
     imageio.mimwrite(os.path.join(render_path, 'video.mp4'), renderings, fps=30, quality=8)
 
 
-def interpolate_view(model_path, load2gpt_on_the_fly, is_6dof, name, iteration, views, gaussians, pipeline, background, timer):
+def interpolate_view(model_path, load2gpt_on_the_fly, is_6dof, name, iteration, views, gaussians, pipeline, background, timer, is_blender=True):
     render_path = os.path.join(model_path, name, "interpolate_view_{}".format(iteration), "renders")
     depth_path = os.path.join(model_path, name, "interpolate_view_{}".format(iteration), "depth")
-    # acc_path = os.path.join(model_path, name, "interpolate_view_{}".format(iteration), "acc")
 
     makedirs(render_path, exist_ok=True)
     makedirs(depth_path, exist_ok=True)
-    # makedirs(acc_path, exist_ok=True)
 
     frame = 150
     to8b = lambda x: (255 * np.clip(x, 0, 1)).astype(np.uint8)
@@ -447,8 +423,6 @@ def interpolate_view(model_path, load2gpt_on_the_fly, is_6dof, name, iteration, 
     view = views[idx]  # Choose a specific time for rendering
 
     render_poses = torch.stack(render_wander_path(view), 0)
-    # render_poses = torch.stack([pose_spherical(angle, -30.0, 4.0) for angle in np.linspace(-180, 180, frame + 1)[:-1]],
-    #                            0)
 
     renderings = []
     for i, pose in enumerate(tqdm(render_poses, desc="Rendering progress")):
@@ -464,22 +438,22 @@ def interpolate_view(model_path, load2gpt_on_the_fly, is_6dof, name, iteration, 
         xyz = gaussians.get_xyz
         time_input = fid.unsqueeze(0).expand(xyz.shape[0], -1)
         d_xyz, d_rotation, d_scaling = timer.step(xyz.detach(), time_input)
+        if not is_blender:
+            d_xyz, d_rotation, d_scaling = 0.05 * d_xyz, 0.05 * d_rotation, 0.05 * d_scaling
         results = render(view, gaussians, pipeline, background, d_xyz, d_rotation, d_scaling, is_6dof)
         rendering = results["render"]
         renderings.append(to8b(rendering.cpu().numpy()))
         depth = results["depth"]
         depth = depth / (depth.max() + 1e-5)
-        # acc = results["acc"]
 
         torchvision.utils.save_image(rendering, os.path.join(render_path, '{0:05d}'.format(i) + ".png"))
         torchvision.utils.save_image(depth, os.path.join(depth_path, '{0:05d}'.format(i) + ".png"))
-        # torchvision.utils.save_image(acc, os.path.join(acc_path, '{0:05d}'.format(i) + ".png"))
 
     renderings = np.stack(renderings, 0).transpose(0, 2, 3, 1)
     imageio.mimwrite(os.path.join(render_path, 'video.mp4'), renderings, fps=30, quality=8)
 
 
-def interpolate_all(model_path, load2gpt_on_the_fly, is_6dof, name, iteration, views, gaussians, pipeline, background, deform):
+def interpolate_all(model_path, load2gpt_on_the_fly, is_6dof, name, iteration, views, gaussians, pipeline, background, deform, is_blender=True):
     render_path = os.path.join(model_path, name, "interpolate_all_{}".format(iteration), "renders")
     depth_path = os.path.join(model_path, name, "interpolate_all_{}".format(iteration), "depth")
 
@@ -508,6 +482,8 @@ def interpolate_all(model_path, load2gpt_on_the_fly, is_6dof, name, iteration, v
         xyz = gaussians.get_xyz
         time_input = fid.unsqueeze(0).expand(xyz.shape[0], -1)
         d_xyz, d_rotation, d_scaling = deform.step(xyz.detach(), time_input)
+        if not is_blender:
+            d_xyz, d_rotation, d_scaling = 0.05 * d_xyz, 0.05 * d_rotation, 0.05 * d_scaling
         results = render(view, gaussians, pipeline, background, d_xyz, d_rotation, d_scaling, is_6dof)
         rendering = results["render"]
         renderings.append(to8b(rendering.cpu().numpy()))
@@ -521,7 +497,7 @@ def interpolate_all(model_path, load2gpt_on_the_fly, is_6dof, name, iteration, v
     imageio.mimwrite(os.path.join(render_path, 'video.mp4'), renderings, fps=30, quality=8)
 
 
-def interpolate_poses(model_path, load2gpt_on_the_fly, is_6dof, name, iteration, views, gaussians, pipeline, background, timer):
+def interpolate_poses(model_path, load2gpt_on_the_fly, is_6dof, name, iteration, views, gaussians, pipeline, background, timer, is_blender=True):
     render_path = os.path.join(model_path, name, "interpolate_pose_{}".format(iteration), "renders")
     depth_path = os.path.join(model_path, name, "interpolate_pose_{}".format(iteration), "depth")
 
@@ -555,6 +531,8 @@ def interpolate_poses(model_path, load2gpt_on_the_fly, is_6dof, name, iteration,
         xyz = gaussians.get_xyz
         time_input = fid.unsqueeze(0).expand(xyz.shape[0], -1)
         d_xyz, d_rotation, d_scaling = timer.step(xyz.detach(), time_input)
+        if not is_blender:
+            d_xyz, d_rotation, d_scaling = 0.05 * d_xyz, 0.05 * d_rotation, 0.05 * d_scaling
 
         results = render(view, gaussians, pipeline, background, d_xyz, d_rotation, d_scaling, is_6dof)
         rendering = results["render"]
@@ -567,10 +545,9 @@ def interpolate_poses(model_path, load2gpt_on_the_fly, is_6dof, name, iteration,
 
 
 def interpolate_view_original(model_path, load2gpt_on_the_fly, is_6dof, name, iteration, views, gaussians, pipeline, background,
-                              timer):
+                              timer, is_blender=True):
     render_path = os.path.join(model_path, name, "interpolate_hyper_view_{}".format(iteration), "renders")
     depth_path = os.path.join(model_path, name, "interpolate_hyper_view_{}".format(iteration), "depth")
-    # acc_path = os.path.join(model_path, name, "interpolate_all_{}".format(iteration), "acc")
 
     makedirs(render_path, exist_ok=True)
     makedirs(depth_path, exist_ok=True)
@@ -611,6 +588,8 @@ def interpolate_view_original(model_path, load2gpt_on_the_fly, is_6dof, name, it
         xyz = gaussians.get_xyz
         time_input = fid.unsqueeze(0).expand(xyz.shape[0], -1)
         d_xyz, d_rotation, d_scaling = timer.step(xyz.detach(), time_input)
+        if not is_blender:
+            d_xyz, d_rotation, d_scaling = 0.05 * d_xyz, 0.05 * d_rotation, 0.05 * d_scaling
 
         results = render(view, gaussians, pipeline, background, d_xyz, d_rotation, d_scaling, is_6dof)
         rendering = results["render"]
@@ -649,12 +628,12 @@ def render_sets(dataset: ModelParams, iteration: int, pipeline: PipelineParams, 
         if not skip_train:
             render_func(dataset.model_path, dataset.load2gpu_on_the_fly, dataset.is_6dof, "train", scene.loaded_iter,
                         scene.getTrainCameras(), gaussians, pipeline,
-                        background, deform)
+                        background, deform, dataset.is_blender)
 
         if not skip_test:
             render_func(dataset.model_path, dataset.load2gpu_on_the_fly, dataset.is_6dof, "test", scene.loaded_iter,
                         scene.getTestCameras(), gaussians, pipeline,
-                        background, deform)
+                        background, deform, dataset.is_blender)
 
 
 if __name__ == "__main__":
@@ -673,9 +652,4 @@ if __name__ == "__main__":
     # Initialize system state (RNG)
     safe_state(args.quiet)
 
-    render_sets(model.extract(args), args.iteration, pipeline.extract(args), args.skip_train, args.skip_test, args.mode)
-
-    # gaussian_trajectory(model.extract(args), args.iteration, 1000)
-
-    # image_plane_traj(model.extract(args), args.iteration, 0.0, 200)
-    # image_plane_traj_batch(model.extract(args), args.iteration, 0.002, 50)
+    image_plane_traj_batch(model.extract(args), args.iteration, 0.002, 50)
