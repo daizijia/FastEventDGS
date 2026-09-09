@@ -9,7 +9,8 @@ iterations: 30000
 # ---- Data ----
 source_path: ../dataset/Blender_event/gtbutterfly
 # Please still specify model_path via CLI -m (output dir differs per experiment)
-
+# ---- Background color ----
+background: 0.2509803921568627  
 # ---- Event loss weights ----
 lambda_event: 0.9
 lambda_event_dssim: 0.2
@@ -17,7 +18,7 @@ lambda_event_textureless: 0.2
 lambda_event_warp: 0.015
 lambda_event_flow: 1
 lambda_event_depth: 0.1
-lambda_event_motion: 0.001
+lambda_event_motion: 0.01
 
 # ---- Contrast threshold (event triggering contrast threshold) ----
 C_neg: 0.1
@@ -41,10 +42,11 @@ interval_range_spline: [402825, 2148400]   # 26855*15 ~ 26855*80; note: written 
 
 # ---- Densification ----
 densify_from_iter: 500
-densify_until_iter: 20000
+densify_until_iter: 15000
 densification_interval: 100
 opacity_reset_interval: 3000
 densify_grad_threshold: 0.0007 # 0.0007
+min_opacity: 0.005   #butterfly set to 0.05
 
 # ---- Depth loss activation timing (enabled when iteration > depth_iteration; depth estimator is lazy-loaded at that point) ----
 depth_iteration: 20000

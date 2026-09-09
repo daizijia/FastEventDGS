@@ -2,7 +2,7 @@ import os
 import torch
 
 from utils.loss_utils import l1_loss, ssim
-from gaussian_renderer import render, network_gui, render_scene_flow
+from gaussian_renderer import render, network_gui, render_scene_flow, get_background
 import sys
 from scene import Scene, GaussianModel, DeformModel
 from utils.general_utils import safe_state, get_linear_noise_func
@@ -40,8 +40,7 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, args):
     scene = Scene(dataset, gaussians, shuffle=False)
     gaussians.training_setup(opt)
 
-    bg_color = [1, 1, 1] if dataset.white_background else [0, 0, 0]
-    background = torch.tensor(bg_color, dtype=torch.float32, device=device)
+    background = get_background(dataset, device)
 
     iter_start = torch.cuda.Event(enable_timing=True)
     iter_end = torch.cuda.Event(enable_timing=True)
@@ -177,12 +176,14 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, args):
                                       d_xyz_before, d_rotation_before, d_scaling_before, dataset.is_6dof)
         image_before = render_pkg_re_before["render"]
         depth_before = render_pkg_re_before["depth"]
+        alpha_before = render_pkg_re_before["alpha"] # per-pixel gaussian coverage
 
         render_pkg_re = render(viewpoint_cam, gaussians, pipe, background, 
                                d_xyz, d_rotation, d_scaling, dataset.is_6dof)
         image, viewspace_point_tensor, visibility_filter, radii = render_pkg_re["render"], render_pkg_re[
             "viewspace_points"], render_pkg_re["visibility_filter"], render_pkg_re["radii"]
         depth = render_pkg_re["depth"]
+        alpha = render_pkg_re["alpha"] # per-pixel gaussian coverage
 
         if dataset.is_color is False:
             image = image[0, :, :].unsqueeze(0)
@@ -269,15 +270,27 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, args):
                                                             'constant', esi_maps, view_cams_motion, K, dataset.is_color)            
             branch_ev["motion"][1].record()
                         
-        # depth
-        if iteration == (opt.depth_iteration - 1) and opt.use_depth:
-            print("Initializing depth estimator")
-            depth_estimator.initialize()
+        # depth estimator is lazily initialized inside the depth-loss branch below,
+        # so it stays in sync with the loss gate no matter which iteration it starts
         
         if iteration > opt.depth_iteration:
             event_spatial_loss = event_loss.event_spatial_loss(image, E_hat, weight = 0.025) # 0.025 for syn
             event_textureless_loss = event_loss.event_textureless_loss(E, E_hat, event_mask, events_threshold_negpos)
             if opt.use_depth:
+                # lazy init: runs exactly once before the first depth loss call,
+                # regardless of the loss gate (was previously a separate gate at
+                # depth_iteration-1 which broke when the loss gate was moved earlier)
+                if not getattr(depth_estimator, "_initialized", False):
+                    print("Initializing depth estimator")
+                    depth_estimator.initialize()
+                    depth_estimator._initialized = True
+                # mask out pixels without gaussian coverage: rendered depth is
+                # premultiplied (no /alpha), so empty background reports depth ~0 and
+                # log(1e-8) would poison the silog average; only covered pixels
+                # (rasterizer alpha output) join the depth loss. DA3 inference is NOT
+                # skipped - only the masked-out pixels are excluded from the loss.
+                valid = torch.isfinite(depth[0]) & (alpha[0] > 0.5)
+                valid_before = torch.isfinite(depth_before[0]) & (alpha_before[0] > 0.5)
                 # pose-conditioned DA3 depth on both frames (scale-consistent by construction);
                 # cached renders join the DA3 batch so Umeyama alignment has >= 3 camera centers.
                 hist_images, hist_cams = None, None
@@ -285,10 +298,12 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, args):
                     hist_images = [img for _, img in render_history]
                     hist_ts = np.array([ts for ts, _ in render_history]) # ns, matches all_events[:,0]
                     hist_cams = get_viewcams_from_spline(hist_ts, Rspline, Tspline, cam_intri, device=device)
-                event_depth_loss = depth_estimator.depth_silog_loss_pose(
-                    depth_before, depth, image_before, image,
-                    viewpoint_cam_before, viewpoint_cam, K,
-                    hist_images=hist_images, hist_cams=hist_cams)
+                if valid.sum() > 0 and valid_before.sum() > 0:
+                    event_depth_loss = depth_estimator.depth_silog_loss_pose(
+                        depth_before, depth, image_before, image,
+                        viewpoint_cam_before, viewpoint_cam, K,
+                        hist_images=hist_images, hist_cams=hist_cams,
+                        mask_before=valid_before, mask=valid)
 
         if rectify_mask is not None: # different normalization (cropped to render resolution before the loop)
             DSSIM_event = event_loss.event_ssim_loss(E * rectify_mask, E_hat * rectify_mask)
@@ -396,7 +411,7 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, args):
 
                 if iteration > opt.densify_from_iter and iteration % opt.densification_interval == 0:
                     size_threshold = 20 if iteration > opt.opacity_reset_interval else None # 20#############
-                    gaussians.densify_and_prune(opt.densify_grad_threshold, 0.005, scene.cameras_extent, size_threshold) # 0.005 -> 0.01 -> 0.0075
+                    gaussians.densify_and_prune(opt.densify_grad_threshold, opt.min_opacity, scene.cameras_extent, size_threshold) # min_opacity: 0.005 default, 0.05 for syndata (yml)
                     print(f"[ITER {iteration}] Number of gaussians: {gaussians.get_xyz.shape[0]}, "
                           f"opacity mean={gaussians.get_opacity.mean().item():.4f} max={gaussians.get_opacity.max().item():.4f}")
 

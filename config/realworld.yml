@@ -14,6 +14,9 @@ source_path: ../dataset/FastEventDGS/Gen4Dynamic/napkin
 # edge resolutions (473 vs 472 when concatenating)
 is_color: false
 
+# ---- Background color ----
+# background: gray   # "black" | "gray" | "white", or any gray level e.g. 0.5; code default is black (legacy white_background still supported). Uncomment to enable
+
 # ---- Event loss weights ----
 lambda_event: 0.9
 lambda_event_dssim: 0.2

@@ -18,6 +18,24 @@ from utils.sh_utils import eval_sh
 from utils.rigid_utils import from_homogenous, to_homogenous
 
 
+_BG_PRESETS = {"black": 0.0, "gray": 0.5, "white": 1.0}
+
+
+def get_background(dataset, device="cuda"):
+    """Resolve the background color tensor from dataset params.
+
+    dataset.background accepts "black" / "gray" / "white" or a numeric gray
+    level in [0, 1] (e.g. 0.5). Falls back to the legacy white_background flag
+    when background is not set (older cfg_args / saved configs)."""
+    value = getattr(dataset, "background", None)
+    if value is None or value == "":
+        value = "white" if getattr(dataset, "white_background", False) else "black"
+    gray = _BG_PRESETS.get(str(value).lower())
+    if gray is None:
+        gray = float(value) # arbitrary gray level, e.g. background: 0.3
+    return torch.tensor([gray, gray, gray], dtype=torch.float32, device=device)
+
+
 def render(viewpoint_camera, pc: GaussianModel, pipe, bg_color: torch.Tensor, d_xyz, d_rotation, d_scaling, is_6dof=False,
            scaling_modifier=1.0, override_color=None, mask=None): # mask must has same shape[0] with pc.get_xyz
     """
@@ -100,10 +118,12 @@ def render(viewpoint_camera, pc: GaussianModel, pipe, bg_color: torch.Tensor, d_
         colors_precomp = override_color
 
     # Rasterize visible Gaussians to image, obtain their radii (on screen).
-    rendered_image, radii, depth = rasterizer(
+    # ashawkey renderer: depth & alpha are both differentiable (forward+backward);
+    # depth is premultiplied (sum w_i * d_i, no background term), so pixels without
+    # gaussian coverage report ~0 -> use "alpha" to mask them in depth losses.
+    rendered_image, radii, depth, alpha = rasterizer(
         means3D=means3D,
         means2D=screenspace_points,
-        means2D_densify=screenspace_points_densify,
         shs=shs,
         colors_precomp=colors_precomp,
         opacities=opacity,
@@ -113,12 +133,17 @@ def render(viewpoint_camera, pc: GaussianModel, pipe, bg_color: torch.Tensor, d_
 
     # Those Gaussians that were frustum culled or had a radius of 0 were not visible.
     # They will be excluded from value updates used in the splitting criteria.
+    # NOTE: the old fork had a separate means2D_densify gradient path; the ashawkey
+    # renderer has a single means2D channel. Densification only reads
+    # "viewspace_points" (train.py), so the densify tensor is kept as a key for
+    # compatibility but carries no gradient.
     return {"render": rendered_image,
             "viewspace_points": screenspace_points,
             "viewspace_points_densify": screenspace_points_densify,
             "visibility_filter": radii > 0,
             "radii": radii,
-            "depth": depth}
+            "depth": depth,
+            "alpha": alpha}
 
 
 def _deformed_means(pc, d_xyz, is_6dof):

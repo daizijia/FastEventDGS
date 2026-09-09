@@ -54,7 +54,8 @@ class ModelParams(ParamGroup):
         self._model_path = ""
         self._images = "images"
         self._resolution = -1
-        self._white_background = False
+        self._white_background = False # legacy flag, kept for backward compat; prefer background
+        self.background = "black" # "black" | "gray" | "white", or numeric gray level in [0,1] (e.g. 0.5); settable in config yml
         self.data_device = "cuda:0"#
         self.eval = False
         self.load2gpu_on_the_fly = False
@@ -122,6 +123,7 @@ class OptimizationParams(ParamGroup):
         self.densify_from_iter = 500 # for some 1000
         self.densify_until_iter = 20_000 # 15000
         self.densify_grad_threshold = 0.0007 
+        self.min_opacity = 0.005 # prune gaussians with opacity below this; 0.05 for syndata (kill bg gaussians after reset)
         super().__init__(parser, "Optimization Parameters") 
 
 

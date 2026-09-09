@@ -59,8 +59,11 @@ Note that we added two additional datasets (fan and strawberry) from Blender Eve
 
 3. Install the CUDA submodules:
    ```bash
-   # Install extended diff-gaussian-rasterization (with absgrad densification)
-   cd submodules/diff-gaussian-rasterization-extentions
+   # Install the ashawkey diff-gaussian-rasterization fork: it renders
+   # (image, radii, depth, alpha) and backprops gradients through depth/alpha,
+   # which the depth-prior (silog) loss relies on. Its forward() has a single
+   # means2D channel (no means2D_densify).
+   cd submodules/diff-gaussian-rasterization-ashawkey
    pip install -e .
    cd ../..
 

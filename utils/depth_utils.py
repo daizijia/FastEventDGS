@@ -113,6 +113,12 @@ class DepthEstimator:
         depth_vggt = self.estimate_depth(render_image)
         depth_vggt = depth_vggt.reshape(1, *depth_vggt.shape[-2:]).to(depth_gaussian.device)
         depth_gaussian = single_image_preprocess(depth_gaussian, mode="crop")
+        if mask is not None and mask.dim() == 2:
+            mask = mask[None] # single_image_preprocess expects [c, h, w]
+        if mask is not None and mask.shape[-2:] != depth_gaussian.shape[-2:]:
+            # mask comes at render resolution; depth_gaussian was cropped to 518,
+            # so apply the identical crop/rescale to keep the indexing aligned
+            mask = single_image_preprocess(mask.float(), mode="crop") > 0.5
         return self._silog(depth_gaussian, depth_vggt, mask, lambd)
 
     @staticmethod
@@ -122,6 +128,9 @@ class DepthEstimator:
         gt = torch.clamp(gt, min=1e-8)
         if mask is None:
             mask = torch.ones_like(pred, dtype=torch.bool)
+        elif mask.shape != pred.shape:
+            # (h, w) coverage mask vs (1, h, w) depth: bool indexing needs exact shapes
+            mask = mask.reshape(pred.shape)
         # Calculate log differences for valid pixels
         log_diff = torch.log(pred[mask]) - torch.log(gt[mask])
         # Calculate variance
@@ -188,7 +197,8 @@ class DepthEstimator:
         return self.estimate_depth_da3_multiview(images, cams, K, process_res)
 
     def depth_silog_loss_pose(self, depth_gaussian_before, depth_gaussian, image_before, image,
-                              cam_before, cam, K, lambd=1.0, hist_images=None, hist_cams=None):
+                              cam_before, cam, K, lambd=1.0, hist_images=None, hist_cams=None,
+                              mask_before=None, mask=None):
         """Silog loss on BOTH frames of the event interval, with pose-conditioned DA3 depth.
 
         Compared to the pose-free single-frame depth_silog_loss, the gt depth here is
@@ -206,8 +216,8 @@ class DepthEstimator:
         if self.backend != "da3" or hist_images is None or len(hist_images) == 0:
             # vggt has no pose-conditioned mode, and without history views the DA3
             # Umeyama alignment would crash: fall back per frame (original behavior)
-            return 0.5 * (self.depth_silog_loss(depth_gaussian_before, image_before, lambd=lambd)
-                          + self.depth_silog_loss(depth_gaussian, image, lambd=lambd))
+            return 0.5 * (self.depth_silog_loss(depth_gaussian_before, image_before, mask=mask_before, lambd=lambd)
+                          + self.depth_silog_loss(depth_gaussian, image, mask=mask, lambd=lambd))
         images = [image_before, image]
         cams = [cam_before, cam]
         if hist_images is not None and len(hist_images) > 0:
@@ -216,9 +226,10 @@ class DepthEstimator:
         gts = self.estimate_depth_da3_multiview(images, cams, K)
         gt_before, gt = gts[0], gts[1]
         # gt is already back at the render resolution -> no single_image_preprocess needed;
-        # rendered depths keep their autograd graph, gradients flow into both renders
-        return 0.5 * (self._silog(depth_gaussian_before, gt_before, lambd=lambd)
-                      + self._silog(depth_gaussian, gt, lambd=lambd))
+        # rendered depths keep their autograd graph, gradients flow into both renders;
+        # masks (gaussian coverage) exclude uncovered background pixels from the silog
+        return 0.5 * (self._silog(depth_gaussian_before, gt_before, mask=mask_before, lambd=lambd)
+                      + self._silog(depth_gaussian, gt, mask=mask, lambd=lambd))
 
 def single_image_preprocess(tensor_image, mode="crop"):
     # modify from vggt.utils.load_fn.py

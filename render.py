@@ -14,7 +14,7 @@ from scene import Scene, DeformModel
 import os
 from tqdm import tqdm
 from os import makedirs
-from gaussian_renderer import render
+from gaussian_renderer import render, get_background
 import torchvision
 from utils.general_utils import safe_state
 from utils.pose_utils import pose_spherical, render_wander_path
@@ -94,8 +94,7 @@ def gaussian_trajectory(dataset: ModelParams, iteration: int, num_frames: int):
         deform = DeformModel(dataset.is_blender, dataset.is_6dof)
         deform.load_weights(dataset.model_path)
 
-        bg_color = [1, 1, 1] if dataset.white_background else [0, 0, 0]
-        background = torch.tensor(bg_color, dtype=torch.float32, device="cuda")
+        background = get_background(dataset)
 
         # spline part
         Rspline = scene.Rspline
@@ -157,8 +156,7 @@ def image_plane_traj(dataset: ModelParams, iteration: int, fid: float, num_frame
         deform = DeformModel(dataset.is_blender, dataset.is_6dof)
         deform.load_weights(dataset.model_path)
 
-        bg_color = [1, 1, 1] if dataset.white_background else [0, 0, 0]
-        background = torch.tensor(bg_color, dtype=torch.float32, device="cuda")
+        background = get_background(dataset)
 
         Rspline = scene.Rspline
         Tspline = scene.Tspline
@@ -250,8 +248,7 @@ def image_plane_traj_batch(dataset: ModelParams, iteration: int, time_interval: 
         deform = DeformModel(dataset.is_blender, dataset.is_6dof)
         deform.load_weights(dataset.model_path)
 
-        bg_color = [1, 1, 1] if dataset.white_background else [0, 0, 0]
-        background = torch.tensor(bg_color, dtype=torch.float32, device="cuda")
+        background = get_background(dataset)
 
         Rspline = scene.Rspline
         Tspline = scene.Tspline
@@ -609,8 +606,7 @@ def render_sets(dataset: ModelParams, iteration: int, pipeline: PipelineParams, 
         deform = DeformModel(dataset.is_blender, dataset.is_6dof)
         deform.load_weights(dataset.model_path)
 
-        bg_color = [1, 1, 1] if dataset.white_background else [0, 0, 0]
-        background = torch.tensor(bg_color, dtype=torch.float32, device="cuda")
+        background = get_background(dataset)
 
         if mode == "render":
             render_func = render_set
